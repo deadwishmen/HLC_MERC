@@ -32,7 +32,7 @@ python -m torch.distributed.run --nnodes=1 --nproc_per_node=2 --master_addr=127.
 Chạy IEMOCAP 6 lớp với cấu hình mặc định của notebook.
 
 ```bash
-python -m torch.distributed.run --nnodes=1 --nproc_per_node=2 --master_addr=127.0.0.1 --master_port=29513 train.py --device cuda --micga-root auto --num-classes 6 --variant full --epochs 30 --quality-epochs 10 --batch-size 8 --seed 42 --amp --out /kaggle/working/full42.json
+python -m torch.distributed.run --nnodes=1 --nproc_per_node=2 --master_addr=127.0.0.1 --master_port=29513 train.py --device cuda --micga-root auto --num-classes 6 --variant full --epochs 45 --quality-epochs 12 --batch-size 8 --seed 42 --amp --out /kaggle/working/full42.json
 ```
 
 Dùng `--feature-root /duong/dan/den/features` khi gắn dữ liệu riêng. Có thể thay `--micga-root auto` bằng `--data <file.json>` với định dạng train, val, test, num_classes của bản gốc. Tùy chọn `--packed` nhận NPZ do `micga_data.prepare_cache` tạo. Chỉ chọn một nguồn dữ liệu. Khi không truyền `--amp` chương trình dòng lệnh chạy FP32.
@@ -72,14 +72,14 @@ model.to("cuda" if torch.cuda.is_available() else "cpu").eval()
 compact_grus(model)
 ```
 
-## Kiến trúc Hậu-Backbone QS-PCFH và Giao thức Huấn luyện
+## Kiến trúc SBiG-PCFH và Giao thức Huấn luyện
 
-- **Giữ nguyên đặc trưng Mi-CGA và backbone hội thoại 3 nhánh GRU (`Branch.encode`)**, nâng cấp toàn bộ **các lớp sau backbone** theo kiến trúc **QS-PCFH** (*Quality-Shielded Predictive-Coding & Counterfactual Homeostatic Network*):
-  1. **`PC-Adapter` (Mã hóa dự đoán nhân quả đa thang đo)**: Theo dõi đồng thời xu hướng cảm xúc chậm đa hằng số rã (4 thang EMA nhân quả vector hóa), sai số dự đoán từ trên xuống (affective surprisal) và độ lệch chuyển lượt tức thời trước khi qua lớp thích nghi phi tuyến `LayerNorm + GELU + Adapter`.
-  2. **`QS-OrthoBridge` (Cầu nối chéo trực giao có khiên chắn chất lượng kép)**: Chiếu thông điệp cứu viện từ nhánh bạn lên không gian bù trực giao của nhánh đích và chắn bởi cổng chất lượng kép $q_j(1 - 0.5 q_i)$, giúp khử nhập nhằng cảm xúc giữa 3 nhánh mà không gây lây nhiễm nhiễu hay ký sinh vào nhánh Văn bản.
-  3. **`CS-HomeoFuse` (Đồng thuận không gian con, Hợp lực song tuyến cặp nhánh & Sàn đạo hàm STE)**: Đồng hướng hóa `branch.head` với đầu ra hợp nhất, kết hợp tương tác Hadamard bậc hai có cổng trung bình điều hòa chất lượng và sàn đạo hàm cân bằng nội môi qua Straight-Through Estimator để ngăn nhánh mạnh bóp nghẹt đạo hàm của Âm thanh và Hình ảnh. Cổng neo năng lượng $\pi_{i,t}$ đảm bảo khi mất toàn bộ tín hiệu (`all`), mô hình tự động lùi chính xác về `prior`.
-  4. **`SF-Controller` & Gây nhiễu bất đối xứng**: Đo lợi ích biên kết hợp thăm dò phản thực tế khi làm suy giảm nhánh bạn, chuẩn hóa `gain` tương đối không phụ thuộc hằng số cứng và bổ sung chế độ gây nhiễu bất đối xứng từng nhánh khi huấn luyện.
-- Giữ hidden size 128 trên dữ liệu thật, AdamW với learning rate 0.003, gradient clipping 5, 30 epoch chính và 10 epoch cho phần chất lượng. Cách chia tập Mi-CGA giữ test gốc và tách 15% hội thoại train làm validation bằng seed 42. Việc chia theo hội thoại không bảo đảm độc lập người nói. Mô hình không sử dụng thông tin người nói làm đầu vào.
+- **Khai thác trọn vẹn dữ liệu Mi-CGA (bao gồm nhãn người nói `speaker` và ngữ cảnh hai chiều có mặt nạ)** kết hợp kiến trúc **SBiG-PCFH** (*Speaker-Relational BiGRU-MulGAT, Pre-Imputation Reconstruction & Counterfactual Homeostatic Network*):
+  1. **Ước lượng đặc trưng chéo trước ngữ cảnh & BiGRU hai chiều có mặt nạ (`pack_padded_sequence`)**: Chuẩn hóa `LayerNorm + GELU + Feature Dropout`, thay thế lượt khuyết bằng `mask_token` học được và khôi phục chéo từ các nhánh sạch trước khi đưa qua BiGRU hai chiều (không rò rỉ vùng đệm, bảo toàn bất biến cắt lát DDP).
+  2. **`SpeakerMulGAT` (Đồ thị chú ý đa đầu tách cạnh người nói trên cửa sổ $\pm 12$ lượt)**: Mô hình hóa riêng biệt tương tác cùng người nói (*intra-speaker inertia*) và khác người nói (*inter-speaker reaction*), đồng thời cứu các lượt thoại mất trắng cả 3 nhánh trong điều kiện `hard` từ các nút lân cận trong hội thoại đang diễn ra (nhưng vẫn lùi chính xác về `prior` khi toàn bộ hội thoại mất tín hiệu ở điều kiện `all`).
+  3. **`QS-OrthoBridge`, `CS-HomeoFuse` & Hàm mất mát tái tạo tiềm ẩn $\mathcal{L}_{\text{rct}}$**: Cầu nối chéo trực giao có khiên chắn chất lượng kép, hợp lực song tuyến cặp nhánh đồng hướng `branch.head`, sàn đạo hàm `Homeostatic STE` chống lấn át nhánh, và loss tái tạo không gian ẩn $\mathcal{L}_{\text{rct}}$ giám sát trực tiếp khả năng khôi phục biểu diễn bị nhiễu/khuyết về sát biểu diễn sạch.
+  4. **`SF-Controller` & Lịch tối ưu chống Overfit Session 5**: AdamW tách nhóm `weight_decay = 1e-2`, `lr = 8e-4` kèm Warmup 3 epoch + Cosine Annealing trong 45 epoch chính (12 epoch chất lượng) và `dropout = 0.25`.
+- Cách chia tập Mi-CGA giữ test gốc (Session 5) và tách 15% hội thoại train làm validation bằng seed 42.
 - Tạo các mô hình tham chiếu với vùng nhớ riêng, nạp trọng số rồi gọi `flatten_parameters()` cho từng GRU. Hai tiến trình chia ba fold tham chiếu theo tỷ lệ 2 và 1. GPU 0 tạo mục tiêu đánh giá chất lượng ngoài fold, học phần dự đoán chất lượng và đồng bộ trọng số đã đóng băng.
 - Dữ liệu được đưa lên GPU một lần. Mỗi lần forward ghép mẫu sạch với mẫu nhiễu theo chiều batch. Gradient DDP được chuẩn hóa theo tổng số lượt thoại hợp lệ. Khi batch cuối chỉ có một hội thoại, tiến trình trống dùng hệ số loss bằng 0 để vẫn tham gia đồng bộ.
 - Phần cập nhật thử trên adapter dùng lại đầu ra GRU và tính bằng FP32. Tiến trình 0 chia sẻ gain sau mỗi lần cập nhật. Lịch bắt đầu từ epoch 5 và xét mỗi 100 bước toàn cục khi dùng dữ liệu thật. Với 13 bước mỗi epoch, các lần cập nhật ở epoch 7, 15, 23 nếu đếm từ 0.
