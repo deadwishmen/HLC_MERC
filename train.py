@@ -347,7 +347,7 @@ def train(args, rank, world, device):
             c = corrupt(
                 x,
                 rng.choice([0.3, 0.5, 1.0]),
-                rng.choice(["soft", "hard", "soft", "hard", "all"]),
+                rng.choice(["soft", "hard", "asymmetric", "asymmetric", "all"]),
                 noise,
             )
             with torch.autocast(device_type=device.type, dtype=torch.float16, enabled=amp):

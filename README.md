@@ -72,9 +72,14 @@ model.to("cuda" if torch.cuda.is_available() else "cpu").eval()
 compact_grus(model)
 ```
 
-## Giao thức và các thay đổi
+## Kiến trúc Hậu-Backbone QS-PCFH và Giao thức Huấn luyện
 
-- Giữ kiến trúc HLC với ba nhánh GRU, hidden size 128 trên dữ liệu thật, AdamW với learning rate 0.003, gradient clipping 5, 30 epoch chính và 10 epoch cho phần chất lượng. Cách chia tập Mi-CGA giữ test gốc và tách 15% hội thoại train làm validation bằng seed 42. Việc chia theo hội thoại không bảo đảm độc lập người nói. Mô hình không sử dụng thông tin người nói làm đầu vào.
+- **Giữ nguyên đặc trưng Mi-CGA và backbone hội thoại 3 nhánh GRU (`Branch.encode`)**, nâng cấp toàn bộ **các lớp sau backbone** theo kiến trúc **QS-PCFH** (*Quality-Shielded Predictive-Coding & Counterfactual Homeostatic Network*):
+  1. **`PC-Adapter` (Mã hóa dự đoán nhân quả đa thang đo)**: Theo dõi đồng thời xu hướng cảm xúc chậm đa hằng số rã (4 thang EMA nhân quả vector hóa), sai số dự đoán từ trên xuống (affective surprisal) và độ lệch chuyển lượt tức thời trước khi qua lớp thích nghi phi tuyến `LayerNorm + GELU + Adapter`.
+  2. **`QS-OrthoBridge` (Cầu nối chéo trực giao có khiên chắn chất lượng kép)**: Chiếu thông điệp cứu viện từ nhánh bạn lên không gian bù trực giao của nhánh đích và chắn bởi cổng chất lượng kép $q_j(1 - 0.5 q_i)$, giúp khử nhập nhằng cảm xúc giữa 3 nhánh mà không gây lây nhiễm nhiễu hay ký sinh vào nhánh Văn bản.
+  3. **`CS-HomeoFuse` (Đồng thuận không gian con, Hợp lực song tuyến cặp nhánh & Sàn đạo hàm STE)**: Đồng hướng hóa `branch.head` với đầu ra hợp nhất, kết hợp tương tác Hadamard bậc hai có cổng trung bình điều hòa chất lượng và sàn đạo hàm cân bằng nội môi qua Straight-Through Estimator để ngăn nhánh mạnh bóp nghẹt đạo hàm của Âm thanh và Hình ảnh. Cổng neo năng lượng $\pi_{i,t}$ đảm bảo khi mất toàn bộ tín hiệu (`all`), mô hình tự động lùi chính xác về `prior`.
+  4. **`SF-Controller` & Gây nhiễu bất đối xứng**: Đo lợi ích biên kết hợp thăm dò phản thực tế khi làm suy giảm nhánh bạn, chuẩn hóa `gain` tương đối không phụ thuộc hằng số cứng và bổ sung chế độ gây nhiễu bất đối xứng từng nhánh khi huấn luyện.
+- Giữ hidden size 128 trên dữ liệu thật, AdamW với learning rate 0.003, gradient clipping 5, 30 epoch chính và 10 epoch cho phần chất lượng. Cách chia tập Mi-CGA giữ test gốc và tách 15% hội thoại train làm validation bằng seed 42. Việc chia theo hội thoại không bảo đảm độc lập người nói. Mô hình không sử dụng thông tin người nói làm đầu vào.
 - Tạo các mô hình tham chiếu với vùng nhớ riêng, nạp trọng số rồi gọi `flatten_parameters()` cho từng GRU. Hai tiến trình chia ba fold tham chiếu theo tỷ lệ 2 và 1. GPU 0 tạo mục tiêu đánh giá chất lượng ngoài fold, học phần dự đoán chất lượng và đồng bộ trọng số đã đóng băng.
 - Dữ liệu được đưa lên GPU một lần. Mỗi lần forward ghép mẫu sạch với mẫu nhiễu theo chiều batch. Gradient DDP được chuẩn hóa theo tổng số lượt thoại hợp lệ. Khi batch cuối chỉ có một hội thoại, tiến trình trống dùng hệ số loss bằng 0 để vẫn tham gia đồng bộ.
 - Phần cập nhật thử trên adapter dùng lại đầu ra GRU và tính bằng FP32. Tiến trình 0 chia sẻ gain sau mỗi lần cập nhật. Lịch bắt đầu từ epoch 5 và xét mỗi 100 bước toàn cục khi dùng dữ liệu thật. Với 13 bước mỗi epoch, các lần cập nhật ở epoch 7, 15, 23 nếu đếm từ 0.
@@ -88,6 +93,7 @@ compact_grus(model)
 python test_logic.py
 python test_loader.py
 python test_shard.py
+python test_qspcfh.py
 python train.py --device cpu --smoke --epochs 3 --quality-epochs 2 --out smoke.json
 ```
 
